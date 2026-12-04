@@ -4,7 +4,7 @@
 // with buildDossier from vendor/makefun-game.ts. Node 22, stdlib only.
 // Two runs write the same bytes.
 
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildDossier } from './vendor/makefun-game.ts';
@@ -22,11 +22,32 @@ const shotsDir = join(repoRoot, 'screenshots');
 if (!existsSync(join(gameDir, 'index.html'))) fail('game/index.html is missing');
 if (!existsSync(shotsDir)) fail('screenshots/ is missing');
 
-rmSync(outputDir, { recursive: true, force: true });
+// The grader runs this as an unprivileged user with /output a mount point
+// owned by root: the program may write inside /output but may NOT remove,
+// rename or chmod /output itself (that fails with EACCES and exits 1).
+// So clear only the entries inside it, never the directory itself.
 mkdirSync(outputDir, { recursive: true });
+for (const entry of readdirSync(outputDir)) {
+  rmSync(join(outputDir, entry), { recursive: true, force: true });
+}
 
 cpSync(gameDir, join(outputDir, 'game'), { recursive: true });
 cpSync(shotsDir, join(outputDir, 'screenshots'), { recursive: true });
+
+// cpSync keeps the source modes (0444 files / 0555 dirs from the grader's
+// read-only /bot). Make the copies plainly readable (dirs 0755, files 0644)
+// so the grader's reader can read them and a repeat run can clear them.
+function chmodTree(path: string): void {
+  const st = statSync(path);
+  if (st.isDirectory()) {
+    chmodSync(path, 0o755);
+    for (const entry of readdirSync(path)) chmodTree(join(path, entry));
+  } else {
+    chmodSync(path, 0o644);
+  }
+}
+chmodTree(join(outputDir, 'game'));
+chmodTree(join(outputDir, 'screenshots'));
 
 const dossier = buildDossier(outputDir, {
   text_max_bytes: 163840,
@@ -36,6 +57,7 @@ const dossier = buildDossier(outputDir, {
   game_path_max_bytes: 1000,
 });
 writeFileSync(join(outputDir, 'dossier.json'), dossier);
+chmodSync(join(outputDir, 'dossier.json'), 0o644);
 
 // Sanity: the dossier we just wrote must be the one the library writes.
 const written = readFileSync(join(outputDir, 'dossier.json'));
